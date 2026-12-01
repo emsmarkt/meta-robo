@@ -1496,16 +1496,14 @@ async function run(env, opts) {
     var _rrNS = _rn('R_RR_NIGHT_START', 0), _rrNE = _rn('R_RR_NIGHT_END', 8);
     var _rrNight = (_rrNS < _rrNE) ? (_rrHour >= _rrNS && _rrHour < _rrNE) : (_rrHour >= _rrNS || _rrHour < _rrNE);
     var _rrThrDay = _rn('R_RR_ROAS', 1.6), _rrThrNight = _rn('R_RR_ROAS_NIGHT', 1.7);
-    var RR = { thr: _rrNight ? _rrThrNight : _rrThrDay, thrDay: _rrThrDay, thrNight: _rrThrNight, night: _rrNight, hour: _rrHour, winStart: _rrNS, winEnd: _rrNE, minSpend: _rn('R_RR_MINSPEND', 30), minSales: _rn('R_RR_MINSALES', 1), coolMs: _rn('R_RR_COOLDOWN', 60) * 60000, maxFlips: _rn('R_RR_MAXFLIPS', 20), noSale: RULES.noSaleSpend, lowAlertMs: _rn('R_RR_LOWALERT_MIN', 30) * 60000, noSaleMemoEarly: _rn('R_NOSALE_MEMO_EARLY', 30), noSaleMemoLate: _rn('R_NOSALE_MEMO_LATE', 15), noSaleT2Night: _rn('R_NOSALE_T2_NIGHT', 40) };
-    /* 🛑 RÉGUA de sem-venda POR NOME + HORÁRIO (pedido 25/11), overrides do padrão RR.noSale ($50, vale dia 08h-00h e demais campanhas):
-       • MEMO no nome: 00h-02h BR → $30 (noSaleMemoEarly); 02h-08h → $15 (noSaleMemoLate); dia → padrão.
-       • T2 / TYPE 2 no nome: 00h-08h → $40 (noSaleT2Night); dia → padrão.
-       Se a campanha tiver MEMO E T2, MEMO vence (mais restritivo, cita 1o no pedido). */
+    var RR = { thr: _rrNight ? _rrThrNight : _rrThrDay, thrDay: _rrThrDay, thrNight: _rrThrNight, night: _rrNight, hour: _rrHour, winStart: _rrNS, winEnd: _rrNE, minSpend: _rn('R_RR_MINSPEND', 30), minSales: _rn('R_RR_MINSALES', 1), coolMs: _rn('R_RR_COOLDOWN', 60) * 60000, maxFlips: _rn('R_RR_MAXFLIPS', 20), noSale: RULES.noSaleSpend, lowAlertMs: _rn('R_RR_LOWALERT_MIN', 30) * 60000, noSaleMemoEarly: _rn('R_NOSALE_MEMO_EARLY', 30), noSaleMemoLate: _rn('R_NOSALE_MEMO_LATE', 15), noSaleT2Night: _rn('R_NOSALE_T2_NIGHT', 40), noSaleNight: _rn('R_NOSALE_NIGHT', 30) };
+    /* 🛑 RÉGUA de sem-venda POR HORÁRIO (pedido 30/11): FLAT pra TODAS as campanhas ativas.
+       • MADRUGADA (janela RR.night = 00h-08h BR) → $30 (noSaleNight, env R_NOSALE_NIGHT) pra TODAS.
+       • DIA (08h-00h) → padrão RR.noSale ($50, env R_NOSALESPEND).
+       Substituiu (30/11) as regras por NOME de 25/11 (MEMO 30/15, T2 40) por um $30 uniforme na madrugada.
+       Campos noSaleMemoEarly/Late/T2Night ficam no RR caso o usuário queira restaurar as regras por nome. */
     var _nsThrFor = function (nm) {
-      var u = (nm || '').toUpperCase(), hr = RR.hour;
-      if (u.indexOf('MEMO') >= 0) { if (hr < 2) return RR.noSaleMemoEarly; if (hr < 8) return RR.noSaleMemoLate; return RR.noSale; }
-      if (/(?:^|[^A-Z0-9])T2(?:[^0-9]|$)/.test(u) || u.indexOf('TYPE 2') >= 0 || u.indexOf('TYPE2') >= 0) { if (hr < 8) return RR.noSaleT2Night; return RR.noSale; }
-      return RR.noSale;
+      return RR.night ? RR.noSaleNight : RR.noSale;
     };
     var rrLive = applyMode === 'live';
     var roboPaused = {}; try { var _rp = await env.RULES_KV.get('roboPaused'); if (_rp) { var _rpj = JSON.parse(_rp); if (_rpj && typeof _rpj === 'object') roboPaused = _rpj; } } catch (e) {}
