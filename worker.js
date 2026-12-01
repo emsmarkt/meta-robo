@@ -1488,19 +1488,19 @@ async function run(env, opts) {
        varia ($120–$230), então usar 120 fixo distorcia o ROAS e pausava campanha boa / reativava ruim. Se a
        receita real ainda não chegou (rev=0 com venda contada), o robô NÃO age (entra em DIAG.roasRule.noRev).
      • LIMIAR POR HORÁRIO (18/11, pedido Emerson): MADRUGADA 00h–08h BR = thrNight(1.7; era 2.0 — baixado 28/11);
-       resto do dia 08h–00h = thrDay(1.6). Pausa abaixo / reativa acima do limiar DAQUELA hora.
-       Janela e limiares configuráveis: R_RR_ROAS(1.6 dia 08h-00h), R_RR_ROAS_NIGHT(1.7 madrugada 00h-08h), R_RR_NIGHT_START(0), R_RR_NIGHT_END(8). */
+       resto do dia 08h–00h = thrDay(1.5; era 1.6 — baixado 30/11). Pausa abaixo / reativa acima do limiar DAQUELA hora.
+       Janela e limiares configuráveis: R_RR_ROAS(1.5 dia 08h-00h), R_RR_ROAS_NIGHT(1.7 madrugada 00h-08h), R_RR_NIGHT_START(0), R_RR_NIGHT_END(8). */
   try {
     var _rn = function (k, d) { var v = parseFloat(env[k]); return isFinite(v) ? v : d; };
     var _rrHour = brHour();
     var _rrNS = _rn('R_RR_NIGHT_START', 0), _rrNE = _rn('R_RR_NIGHT_END', 8);
     var _rrNight = (_rrNS < _rrNE) ? (_rrHour >= _rrNS && _rrHour < _rrNE) : (_rrHour >= _rrNS || _rrHour < _rrNE);
-    var _rrThrDay = _rn('R_RR_ROAS', 1.6), _rrThrNight = _rn('R_RR_ROAS_NIGHT', 1.7);
-    var RR = { thr: _rrNight ? _rrThrNight : _rrThrDay, thrDay: _rrThrDay, thrNight: _rrThrNight, night: _rrNight, hour: _rrHour, winStart: _rrNS, winEnd: _rrNE, minSpend: _rn('R_RR_MINSPEND', 30), minSales: _rn('R_RR_MINSALES', 1), coolMs: _rn('R_RR_COOLDOWN', 60) * 60000, maxFlips: _rn('R_RR_MAXFLIPS', 20), noSale: RULES.noSaleSpend, lowAlertMs: _rn('R_RR_LOWALERT_MIN', 30) * 60000, noSaleMemoEarly: _rn('R_NOSALE_MEMO_EARLY', 30), noSaleMemoLate: _rn('R_NOSALE_MEMO_LATE', 15), noSaleT2Night: _rn('R_NOSALE_T2_NIGHT', 40), noSaleNight: _rn('R_NOSALE_NIGHT', 30) };
+    var _rrThrDay = _rn('R_RR_ROAS', 1.5), _rrThrNight = _rn('R_RR_ROAS_NIGHT', 1.7);
+    var RR = { thr: _rrNight ? _rrThrNight : _rrThrDay, thrDay: _rrThrDay, thrNight: _rrThrNight, night: _rrNight, hour: _rrHour, winStart: _rrNS, winEnd: _rrNE, minSpend: _rn('R_RR_MINSPEND', 30), minSales: _rn('R_RR_MINSALES', 1), coolMs: _rn('R_RR_COOLDOWN', 60) * 60000, maxFlips: _rn('R_RR_MAXFLIPS', 20), noSale: RULES.noSaleSpend, lowAlertMs: _rn('R_RR_LOWALERT_MIN', 30) * 60000, noSaleMemoEarly: _rn('R_NOSALE_MEMO_EARLY', 30), noSaleMemoLate: _rn('R_NOSALE_MEMO_LATE', 15), noSaleT2Night: _rn('R_NOSALE_T2_NIGHT', 40), noSaleNight: _rn('R_NOSALE_NIGHT', 40) };
     /* 🛑 RÉGUA de sem-venda POR HORÁRIO (pedido 30/11): FLAT pra TODAS as campanhas ativas.
-       • MADRUGADA (janela RR.night = 00h-08h BR) → $30 (noSaleNight, env R_NOSALE_NIGHT) pra TODAS.
+       • MADRUGADA (janela RR.night = 00h-08h BR) → $40 (noSaleNight, env R_NOSALE_NIGHT) pra TODAS (era $30, subido 30/11).
        • DIA (08h-00h) → padrão RR.noSale ($50, env R_NOSALESPEND).
-       Substituiu (30/11) as regras por NOME de 25/11 (MEMO 30/15, T2 40) por um $30 uniforme na madrugada.
+       Substituiu (30/11) as regras por NOME de 25/11 (MEMO 30/15, T2 40) por um valor uniforme na madrugada.
        Campos noSaleMemoEarly/Late/T2Night ficam no RR caso o usuário queira restaurar as regras por nome. */
     var _nsThrFor = function (nm) {
       return RR.night ? RR.noSaleNight : RR.noSale;
@@ -1546,7 +1546,7 @@ async function run(env, opts) {
         }
         continue;
       }
-      /* PAUSAR por ROAS baixo (< RR.thr: 1,6 dia 08h-00h / 1,7 madrugada 00h-08h).
+      /* PAUSAR por ROAS baixo (< RR.thr: 1,5 dia 08h-00h / 1,7 madrugada 00h-08h).
          LIVE + cooldown-ok: PAUSA + avisa "PAUSADO" (com ID). Quem NÃO foi pausada agora (regra desligada=dry,
          ou live mas em cooldown/limite de flips): AVISA "ROAS < limiar" a cada RR.lowAlertMs (30 min) COM O ID
          (pedido 22/11/23/11), em QUALQUER modo. */
