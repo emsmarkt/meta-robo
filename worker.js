@@ -649,6 +649,55 @@ async function collect(env) {
       }
     }
   }
+  /* ROAS dos ULTIMOS 3 DIAS por campanha (RedTrack group=sub3) — p/ a régua de sem-venda da MADRUGADA
+     (pedido 01/12): campanha com ROAS 3d > limiar ganha mais fôlego ($60) antes de pausar sem venda.
+     SÓ busca na madrugada (brHour < R_RR_NIGHT_END, default 8) — de dia a régua é $50 e _roas3d não é
+     usado, então não gasta chamada RedTrack nem escrita KV à toa. Cache KV `roas3d` 60min; 429/erro → cache. */
+  camps.forEach(function (c) { c._roas3d = 0; });
+  var _ne3 = parseInt(env.R_RR_NIGHT_END); if (!isFinite(_ne3)) _ne3 = 8;
+  if (env.RT_TOKEN && brHour() < _ne3) {
+    var ttl3 = (RULES.roas7dTtlMin || 60) * 60000;
+    var cache3 = null;
+    try { var raw3 = await env.RULES_KV.get('roas3d'); if (raw3) cache3 = JSON.parse(raw3); } catch (e) {}
+    var useCache3 = function (tag) {
+      if (cache3 && cache3.m) { camps.forEach(function (c) { c._roas3d = cache3.m[String(c.id)] || 0; }); DIAG.rt3dCache = tag; return true; }
+      return false;
+    };
+    if (cache3 && cache3.t && (Date.now() - cache3.t) < ttl3 && cache3.m) {
+      useCache3('hit(' + Math.round((Date.now() - cache3.t) / 60000) + 'min)');
+    } else {
+      try {
+        var pType3 = env.RT_PTYPE || '1';
+        var url3 = RT_API + '/report?api_key=' + encodeURIComponent(env.RT_TOKEN) + '&group=sub3&date_from=' + brDatePlus(-2) + '&date_to=' + brDatePlus(0) + '&per=1000';
+        var resp3 = await fetch(url3, { headers: { 'Accept': 'application/json', 'User-Agent': 'Mozilla/5.0 (compatible; CBORobo/1.0)' } });
+        DIAG.rt3dHttp = resp3.status;
+        DIAG.rt3dRange = brDatePlus(-2) + '..' + brDatePlus(0);
+        var txt3 = await resp3.text();
+        var d3 = null;
+        try { d3 = JSON.parse(txt3); } catch (e2) { DIAG.rt3dParseErr = String((e2 && e2.message) || e2); }
+        var rows3 = (d3 && (d3.items || d3.data || d3.report)) || (Array.isArray(d3) ? d3 : []);
+        DIAG.rt3dRows = Array.isArray(rows3) ? rows3.length : 0;
+        if (DIAG.rt3dRows) {
+          var map3 = {};
+          rows3.forEach(function (row) {
+            if (row.sub3 == null) return;
+            var cst3 = 0; ['cost', 'total_cost', 'spend', 'ad_cost'].forEach(function (k) { if (!cst3 && row[k] != null && row[k] !== '') cst3 = parseFloat(row[k]) || 0; });
+            var rev3 = parseFloat(row.total_revenue) || parseFloat(row['revenuetype' + pType3]) || parseFloat(row.revenue) || 0;
+            if (cst3 > 0) { map3[String(row.sub3)] = rev3 / cst3; }
+          });
+          camps.forEach(function (c) { c._roas3d = map3[String(c.id)] || 0; });
+          try { await env.RULES_KV.put('roas3d', JSON.stringify({ t: Date.now(), m: map3 })); } catch (e) {}
+          DIAG.rt3dCache = 'refresh';
+        } else {
+          DIAG.rt3dRaw = String(txt3).slice(0, 200);
+          useCache3('stale-fallback');
+        }
+      } catch (e) {
+        DIAG.rt3dErr = String((e && e.message) || e);
+        useCache3('stale-fallback');
+      }
+    }
+  }
   return camps;
 }
 
@@ -1496,14 +1545,20 @@ async function run(env, opts) {
     var _rrNS = _rn('R_RR_NIGHT_START', 0), _rrNE = _rn('R_RR_NIGHT_END', 8);
     var _rrNight = (_rrNS < _rrNE) ? (_rrHour >= _rrNS && _rrHour < _rrNE) : (_rrHour >= _rrNS || _rrHour < _rrNE);
     var _rrThrDay = _rn('R_RR_ROAS', 1.5), _rrThrNight = _rn('R_RR_ROAS_NIGHT', 1.7);
-    var RR = { thr: _rrNight ? _rrThrNight : _rrThrDay, thrDay: _rrThrDay, thrNight: _rrThrNight, night: _rrNight, hour: _rrHour, winStart: _rrNS, winEnd: _rrNE, minSpend: _rn('R_RR_MINSPEND', 30), minSales: _rn('R_RR_MINSALES', 1), coolMs: _rn('R_RR_COOLDOWN', 60) * 60000, maxFlips: _rn('R_RR_MAXFLIPS', 20), noSale: RULES.noSaleSpend, lowAlertMs: _rn('R_RR_LOWALERT_MIN', 30) * 60000, noSaleMemoEarly: _rn('R_NOSALE_MEMO_EARLY', 30), noSaleMemoLate: _rn('R_NOSALE_MEMO_LATE', 15), noSaleT2Night: _rn('R_NOSALE_T2_NIGHT', 40), noSaleNight: _rn('R_NOSALE_NIGHT', 40) };
-    /* 🛑 RÉGUA de sem-venda POR HORÁRIO (pedido 30/11): FLAT pra TODAS as campanhas ativas.
-       • MADRUGADA (janela RR.night = 00h-08h BR) → $40 (noSaleNight, env R_NOSALE_NIGHT) pra TODAS (era $30, subido 30/11).
+    var RR = { thr: _rrNight ? _rrThrNight : _rrThrDay, thrDay: _rrThrDay, thrNight: _rrThrNight, night: _rrNight, hour: _rrHour, winStart: _rrNS, winEnd: _rrNE, minSpend: _rn('R_RR_MINSPEND', 30), minSales: _rn('R_RR_MINSALES', 1), coolMs: _rn('R_RR_COOLDOWN', 60) * 60000, maxFlips: _rn('R_RR_MAXFLIPS', 20), noSale: RULES.noSaleSpend, lowAlertMs: _rn('R_RR_LOWALERT_MIN', 30) * 60000, noSaleMemoEarly: _rn('R_NOSALE_MEMO_EARLY', 30), noSaleMemoLate: _rn('R_NOSALE_MEMO_LATE', 15), noSaleT2Night: _rn('R_NOSALE_T2_NIGHT', 40), noSaleNight: _rn('R_NOSALE_NIGHT', 40), noSaleNightHi: _rn('R_NOSALE_NIGHT_HI', 60), noSaleNightProvenRoas: _rn('R_NOSALE_NIGHT_PROVEN', 1.5) };
+    /* 🛑 RÉGUA de sem-venda POR HORÁRIO + CONDICIONAL (pedido 30/11 + 01/12):
        • DIA (08h-00h) → padrão RR.noSale ($50, env R_NOSALESPEND).
-       Substituiu (30/11) as regras por NOME de 25/11 (MEMO 30/15, T2 40) por um valor uniforme na madrugada.
-       Campos noSaleMemoEarly/Late/T2Night ficam no RR caso o usuário queira restaurar as regras por nome. */
-    var _nsThrFor = function (nm) {
-      return RR.night ? RR.noSaleNight : RR.noSale;
+       • MADRUGADA (janela RR.night = 00h-08h BR):
+           - campanha com ROAS dos últimos 3 dias > 1,5 (noSaleNightProvenRoas, env R_NOSALE_NIGHT_PROVEN)
+             tem "direito de rodar" até $60 (noSaleNightHi, env R_NOSALE_NIGHT_HI) sem venda;
+           - as demais pausam em $40 (noSaleNight, env R_NOSALE_NIGHT).
+       ROAS 3d = c._roas3d (RedTrack last_3d, buscado só na madrugada; se 0/sem dado → NÃO ganha o fôlego, fica $40).
+       Substituiu (30/11) as regras por NOME de 25/11 (MEMO 30/15, T2 40). Campos noSaleMemo*/T2Night ficam no RR
+       caso queira restaurar as regras por nome. Recebe a campanha (cc) p/ ler o _roas3d. */
+    var _nsThrFor = function (cc) {
+      if (!RR.night) return RR.noSale;                 /* dia = $50 */
+      var _r3 = (cc && cc._roas3d) || 0;
+      return _r3 > RR.noSaleNightProvenRoas ? RR.noSaleNightHi : RR.noSaleNight; /* ROAS3d>1,5 → $60; senão $40 */
     };
     var rrLive = applyMode === 'live';
     var roboPaused = {}; try { var _rp = await env.RULES_KV.get('roboPaused'); if (_rp) { var _rpj = JSON.parse(_rp); if (_rpj && typeof _rpj === 'object') roboPaused = _rpj; } } catch (e) {}
@@ -1527,7 +1582,7 @@ async function run(env, opts) {
       /* 🛑 PAUSAR SEM VENDA: ACTIVE, 0 venda hoje, gasto >= RR.noSale ($60) e RedTrack OK no ciclo -> PAUSA de vez.
          Precisa cc._rtOk (se a busca do RedTrack falhou, vendas=0 é falso e pausaria todo mundo). NÃO reativa
          sozinho (a reativação exige venda, que campanha pausada não tem). Respeita cooldown/maxFlips. */
-      var _nsThr = _nsThrFor(cc.name); /* régua por NOME+HORÁRIO (MEMO/T2) ou padrão $50 */
+      var _nsThr = _nsThrFor(cc); /* régua: dia $50; madrugada $60 se ROAS3d>1,5, senão $40 */
       if (st === 'ACTIVE' && sales === 0 && cc._rtOk && spend >= _nsThr) {
         rrWouldP.push(cc.name + ' (SEM venda, gasto $' + Math.round(spend) + ' >= $' + _nsThr + ')');
         var _nsPausedNow = false;
