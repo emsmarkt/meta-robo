@@ -114,9 +114,13 @@ async function liveFx(env) {
   } catch (e) { return fb; }
 }
 /* Envia mensagem no Telegram (se TG_TOKEN e TG_CHAT existirem). Silencioso em erro. */
-async function sendTelegram(env, text) {
+async function sendTelegram(env, text, force) {
   try {
     if (!env.TG_TOKEN || !env.TG_CHAT) return;
+    /* 🔇 SILÊNCIO GLOBAL do Telegram (pedido 02/12): as REGRAS continuam registradas no código, mas o robô
+       NÃO manda NENHUM aviso — EXCETO os chamados com force=true (hoje só o "> $150 sem venda").
+       Pra reativar TODOS os avisos depois (quando recriar as regras): env R_SILENCE_TG='off'. */
+    if (!force && (env.R_SILENCE_TG || 'on') !== 'off') return;
     await fetch('https://api.telegram.org/bot' + env.TG_TOKEN + '/sendMessage', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ chat_id: env.TG_CHAT, text: text, disable_web_page_preview: true })
@@ -1157,7 +1161,7 @@ async function run(env, opts) {
      DESLIGAR depois, NÃO re-liga até a próxima meia-noite. Env `R_AUTOLIVE='off'` desativa este automatismo. */
   var _autoLive = null;
   try {
-    if ((env.R_AUTOLIVE || 'on') !== 'off' && new Date(Date.now() - 3 * 3600000).getUTCHours() === 0) {
+    if ((env.R_AUTOLIVE || 'off') !== 'off' && new Date(Date.now() - 3 * 3600000).getUTCHours() === 0) { /* 02/12: default OFF — não acende sozinho à meia-noite. Reativar: env R_AUTOLIVE='on'. */
       var _alToday = brDatePlus(0);
       var _alPrev = null; try { _alPrev = await env.RULES_KV.get('autoLiveDay'); } catch (e) {}
       if (_alPrev !== _alToday) {
@@ -1372,24 +1376,28 @@ async function run(env, opts) {
       }
       /* 🔴 "ROAS CRÍTICO — VERIFIQUE" REMOVIDO (08/11): agora o robô PAUSA sozinho por ROAS<1,4 (≥1 venda) e
          manda "⏸️ PAUSADO por ROAS baixo" no fim do run(). O aviso de verificar virou redundante. */
-      /* 🛑 SEM VENDA — PAUSAR: DESATIVADO 23/11. O aviso de sem-venda agora sai da roasRule (a cada 10 min,
-         em LIVE e DRY, COM ID da campanha) — este bloco hourly foi aposentado p/ não duplicar a notificação. */
+      /* 🛑 ÚNICO AVISO ATIVO (pedido 02/12): campanha ATIVA, 0 venda, gasto > $150 (env R_NOSALE_ALERT_SPEND).
+         1x por campanha a cada 24h (canSendDay). sendTelegram com force=true p/ furar o silêncio global.
+         Exige c._rtOk (RedTrack carregou) senão "0 venda" é falso. TODOS os outros avisos ficam silenciados.
+         (Bloco antigo "SEM VENDA — PAUSAR" de 23/11 foi reaproveitado aqui; a régua de pausa segue na roasRule.) */
+      var repMsDay = 24 * 3600000;
+      var canSendDay = function (k) { return !newSent[k] || (nowT - newSent[k]) >= repMsDay; };
+      var _ns150 = parseFloat(env.R_NOSALE_ALERT_SPEND) || 150;
       var linesNS = [];
       (camps.concat(DAILY_CAMPS)).forEach(function (c) {
-        return; /* desativado — ver roasRule (rrNoSaleAlert) */
-        if (applyMode === 'live') return;
+        if (!c._rtOk) return; /* só campanhas com RedTrack confiável (senão 0-venda é falso) */
         if ((c.effective_status || c.status || '').toUpperCase() !== 'ACTIVE') return;
         if ((c._sales || 0) > 0) return; /* só SEM venda */
-        var nsp = c._spendToday || 0; if (nsp < RULES.noSaleSpend) return;
-        var nk = c.id + ':nosale';
-        if (!canSendHour(nk)) return; /* de hora em hora */
-        linesNS.push('• ' + c.name + '\n   0 venda · gasto $' + Math.round(nsp) + ' (≥ $' + RULES.noSaleSpend + ') — PAUSAR/analisar');
+        var nsp = c._spendToday || 0; if (nsp <= _ns150) return; /* passou de $150 */
+        var nk = c.id + ':ns150';
+        if (!canSendDay(nk)) return; /* 1x por dia por campanha */
+        linesNS.push('• ' + c.name + '\n   0 venda · gasto $' + Math.round(nsp) + ' (> $' + _ns150 + ')');
         newSent[nk] = nowT;
       });
       if (linesNS.length) {
         var showNS = linesNS.slice(0, 25);
         if (linesNS.length > 25) showNS.push('…e mais ' + (linesNS.length - 25) + ' campanha(s).');
-        await sendTelegram(env, '\u{1F6D1} SEM VENDA — PAUSAR (gasto ≥ $' + RULES.noSaleSpend + ', 0 venda) — ' + linesNS.length + ' campanha(s):\n\n' + showNS.join('\n\n'));
+        await sendTelegram(env, '\u{1F6D1} SEM venda e passou de $' + _ns150 + ' — ' + linesNS.length + ' campanha(s):\n\n' + showNS.join('\n\n'), true);
       }
       /* LIMITE DE GASTO (soft-stop sem venda). */
       var linesL = [];
@@ -1560,7 +1568,10 @@ async function run(env, opts) {
       var _r3 = (cc && cc._roas3d) || 0;
       return _r3 > RR.noSaleNightProvenRoas ? RR.noSaleNightHi : RR.noSaleNight; /* ROAS3d>1,5 → $60; senão $40 */
     };
-    var rrLive = applyMode === 'live';
+    /* 🚫 APLICAÇÃO BLOQUEADA (pedido 02/12): as regras ficam registradas e só SIMULAM (DIAG.wouldPause/wouldReact),
+       NÃO pausam/reativam de verdade — mesmo em live — até o Emerson recriar as regras. Reativar: env R_APPLY_OFF='off'. */
+    var _applyBlocked = (env.R_APPLY_OFF || 'on') !== 'off';
+    var rrLive = (applyMode === 'live') && !_applyBlocked;
     var roboPaused = {}; try { var _rp = await env.RULES_KV.get('roboPaused'); if (_rp) { var _rpj = JSON.parse(_rp); if (_rpj && typeof _rpj === 'object') roboPaused = _rpj; } } catch (e) {}
     var rrLast = {}; try { var _rl = await env.RULES_KV.get('roasRuleAt'); if (_rl) { var _rlj = JSON.parse(_rl); if (_rlj && typeof _rlj === 'object') rrLast = _rlj; } } catch (e) {}
     /* Dedup PRÓPRIO dos avisos (a cada RR.lowAlertMs = 30 min — pedido 25/11), separado do cooldown de pausa (60 min).
