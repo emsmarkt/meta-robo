@@ -114,16 +114,20 @@ async function liveFx(env) {
   } catch (e) { return fb; }
 }
 /* Envia mensagem no Telegram (se TG_TOKEN e TG_CHAT existirem). Silencioso em erro. */
-async function sendTelegram(env, text, force) {
+async function sendTelegram(env, text, force, tokOverride, chatOverride) {
   try {
-    if (!env.TG_TOKEN || !env.TG_CHAT) return;
+    /* Bot/chat ALTERNATIVO (ex.: canal só do rastreador de mudanças): passe tokOverride/chatOverride.
+       Quando vem override, NÃO passa pelo silêncio global (é um canal dedicado, sempre envia). */
+    var tok = tokOverride || env.TG_TOKEN;
+    var chat = chatOverride || env.TG_CHAT;
+    if (!tok || !chat) return;
     /* 🔇 SILÊNCIO GLOBAL do Telegram (pedido 02/12): as REGRAS continuam registradas no código, mas o robô
-       NÃO manda NENHUM aviso — EXCETO os chamados com force=true (hoje só o "> $150 sem venda").
+       NÃO manda NENHUM aviso no bot PRINCIPAL — EXCETO os chamados com force=true (hoje só o "> $150 sem venda").
        Pra reativar TODOS os avisos depois (quando recriar as regras): env R_SILENCE_TG='off'. */
-    if (!force && (env.R_SILENCE_TG || 'on') !== 'off') return;
-    await fetch('https://api.telegram.org/bot' + env.TG_TOKEN + '/sendMessage', {
+    if (!tokOverride && !force && (env.R_SILENCE_TG || 'on') !== 'off') return;
+    await fetch('https://api.telegram.org/bot' + tok + '/sendMessage', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ chat_id: env.TG_CHAT, text: text, disable_web_page_preview: true })
+      body: JSON.stringify({ chat_id: chat, text: text, disable_web_page_preview: true })
     });
   } catch (e) {}
 }
@@ -373,7 +377,7 @@ async function batchAdsetCaps(camps) {
     var list = byTk[tk];
     for (var i = 0; i < list.length; i += 50) {
       var chunk = list.slice(i, i + 50);
-      var batch = chunk.map(function (c) { return { method: 'GET', relative_url: c.id + '/adsets?fields=id,effective_status,lifetime_spend_cap&limit=50' }; });
+      var batch = chunk.map(function (c) { return { method: 'GET', relative_url: c.id + '/adsets?fields=id,effective_status,lifetime_spend_cap,bid_amount&limit=50' }; });
       var body = new URLSearchParams();
       body.append('batch', JSON.stringify(batch));
       body.append('access_token', tk);
@@ -1561,8 +1565,8 @@ async function run(env, opts) {
              tem "direito de rodar" até $60 (noSaleNightHi, env R_NOSALE_NIGHT_HI) sem venda;
            - as demais pausam em $40 (noSaleNight, env R_NOSALE_NIGHT).
        ROAS 3d = c._roas3d (RedTrack last_3d, buscado só na madrugada; se 0/sem dado → NÃO ganha o fôlego, fica $40).
-       Substituiu (30/11) as regras por NOME de 25/11 (MEMO 30/15, T2 40). Campos noSaleMemo*/T2Night ficam no RR
-       caso queira restaurar as regras por nome. Recebe a campanha (cc) p/ ler o _roas3d. */
+       Substituiu (30/11) as regras por NOME de 25/11 (MEMO 30/15, T2 40). Campos noSaleMemoEarly/Late e T2Night
+       ficam no RR caso queira restaurar as regras por nome. Recebe a campanha (cc) p/ ler o _roas3d. */
     var _nsThrFor = function (cc) {
       if (!RR.night) return RR.noSale;                 /* dia = $50 */
       var _r3 = (cc && cc._roas3d) || 0;
@@ -1673,6 +1677,55 @@ async function run(env, opts) {
     if (rrNoSaleAlert.length && env.TG_TOKEN) await sendTelegram(env, '🛑 SEM venda' + (rrLive ? '' : ' (regra DESLIGADA — pausar na mão?)') + ' — ' + rrNoSaleAlert.length + ' campanha(s):\n\n' + rrNoSaleAlert.slice(0, 25).map(function (x) { return '• ' + x.name + '\n   gasto $' + x.spend + ' ≥ $' + (x.thr != null ? x.thr : RR.noSale) + ' · 0 venda\n   🆔 ' + x.id; }).join('\n\n'));
     if (rrLive && rrReact.length && env.TG_TOKEN) await sendTelegram(env, '▶️ REATIVADO — ROAS acima de ' + RR.thr + _rrTag + ' — ' + rrReact.length + ' campanha(s):\n\n' + rrReact.slice(0, 25).map(function (x) { return '• ' + x.name + '\n   ROAS ' + x.roas + ' · gasto $' + x.spend + ' · ' + x.sales + ' venda(s)'; }).join('\n\n'));
   } catch (e) { DIAG.roasRuleErr = String((e && e.message) || e); }
+
+  /* ====== RASTREADOR DE MUDANCA DE BID (pedido 05/12, revisto 07/12) ==================================
+     Quando o Emerson muda o BID (lance) de uma campanha, manda UMA UNICA mensagem limpa no Telegram do
+     DASH 1 (bot principal, force=true p/ furar o silencio do modo passivo) pedindo p/ acompanhar o ROAS
+     nos marcos +1h/+2h/+3h/+6h. SO BID — status/termino/orcamento NAO entram. 1 msg por mudanca, sem
+     poluir (nao dispara 4x). Liga/desliga: env R_CHGALERT (default on). KV chgSnap guarda a ultima
+     assinatura de BID por campanha; so grava quando muda algo (nao estoura a cota do plano Free). ====== */
+  if ((env.R_CHGALERT || 'on') !== 'off' && env.TG_TOKEN && env.TG_CHAT) {
+    try {
+      /* assinatura do BID = bids (em centavos) dos conjuntos ATIVOS, unicos e ordenados. */
+      var _bidSig = function (c) {
+        var seen = {}, bids = [];
+        (c._adsets || []).forEach(function (s) {
+          if ((s.effective_status || '').toUpperCase() !== 'ACTIVE') return;
+          var b = (s.bid_amount != null && s.bid_amount !== '') ? String(s.bid_amount) : '';
+          if (b === '' || seen[b]) return; seen[b] = true; bids.push(b);
+        });
+        bids.sort(); return bids.join(',');
+      };
+      var _fmtBid = function (sig) {
+        if (!sig) return 'sem cap';
+        return sig.split(',').map(function (v) { return '$' + (parseInt(v, 10) / 100).toFixed(2); }).join(' / ');
+      };
+      var _snap = {}; try { var _ss = await env.RULES_KV.get('chgSnap'); if (_ss) { var _sj = JSON.parse(_ss); if (_sj && typeof _sj === 'object') _snap = _sj; } } catch (e) {}
+      var _snapDirty = false, _chgMsgs = [];
+      camps.forEach(function (c) {
+        var cur = _bidSig(c);
+        var had = (c.id in _snap), old = _snap[c.id];
+        if (!had) { _snap[c.id] = cur; _snapDirty = true; return; } /* 1a vez: so semeia, sem avisar */
+        if (old === cur) return;
+        _snap[c.id] = cur; _snapDirty = true;
+        /* avisa SO em mudanca REAL de bid: os dois lados com cap (ignora pausar/reativar, onde um lado fica "sem cap"). */
+        if (old && cur) {
+          _chgMsgs.push(
+            '🔔 ACOMPANHAR BID\n' +
+            '━━━━━━━━━━━━━━━\n' +
+            '📣 ' + (c.name || ('#' + c.id)) + '\n' +
+            '🆔 ' + c.id + '\n\n' +
+            'Você mudou o BID: ' + _fmtBid(old) + ' → ' + _fmtBid(cur) + '\n\n' +
+            'Acompanhe o ROAS dela e revise nos marcos:\n' +
+            '⏱️ +1h  ·  +2h  ·  +3h  ·  +6h'
+          );
+        }
+      });
+      for (var _mi = 0; _mi < _chgMsgs.length; _mi++) { await sendTelegram(env, _chgMsgs[_mi], true); }
+      if (_snapDirty) { try { await env.RULES_KV.put('chgSnap', JSON.stringify(_snap)); } catch (e) {} }
+      DIAG.chgAlert = { tracked: camps.length, bidChanges: _chgMsgs.length };
+    } catch (e) { DIAG.chgAlertErr = String((e && e.message) || e); }
+  }
 
   var log = { at: new Date().toISOString(), mode: applyMode, mood: moodObj.mood, moodRoas: +moodObj.roas.toFixed(2), count: camps.length, diag: DIAG, actions: actions };
   try { await env.RULES_KV.put('lastRun', JSON.stringify(log)); } catch (e) {}
